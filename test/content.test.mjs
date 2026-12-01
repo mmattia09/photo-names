@@ -71,7 +71,7 @@ const document = {
   },
   querySelectorAll: (sel) => {
     if (sel.includes("img[src*=")) return [image];
-    if (sel === "#detail-panel button") return [plusButton];
+    if (sel.includes("detail-panel") && sel.endsWith(" button")) return [plusButton];
     if (sel === "button") return state.personBtn ? [state.personBtn] : [];
     if (sel.includes("photo-names-quick-toggle")) return toggleButton ? [toggleButton] : [];
     return [];

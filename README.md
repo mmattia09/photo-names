@@ -148,7 +148,8 @@ Firefox is asked for the host permission at the moment you save the address, and
 the content script is registered at runtime for that host alone — there is no
 `content_scripts` block in the manifest, and no build-time list of sites.
 
-On the page the script watches for `#detail-panel textarea` (the description) and
+On the page the script watches for the description textarea inside Immich's info
+panel and
 puts the button in beside it, reattaching whenever Immich rebuilds the panel. On
 a click it works out which photo is open — from the preview image's own URL,
 which always carries the asset id, falling back to the address bar — then reads
@@ -189,12 +190,23 @@ Opening the picker is Immich's own button, and Immich resets the zoom when it
 opens — the box is already captured by then, so nothing is lost, but the view
 does return to fit.
 
-Built against **Immich v3.1.0**.
+Works with **Immich 3.1 through 3.4**. Everything above leans on Immich's markup —
+ids, test ids, icon paths, utility classes — none of which Immich promises to
+keep; 3.4 already moved one (see the changelog). When a button goes missing after
+an Immich upgrade, that is the first place to look.
 
 ## Changelog
 
 Versions are tagged, and each tag carries a built `.xpi` on its
 [release](https://github.com/mmattia09/photo-names/releases).
+
+### 1.3.2
+
+- Works again with Immich 3.4, which moved the info panel from
+  `id="detail-panel"` to `data-testid="detail-panel"` on the same element. Every
+  button this extension adds is placed relative to that panel, so all of them
+  had silently stopped appearing. Both forms are accepted now, so it keeps
+  working on 3.1 as well.
 
 ### 1.3.1
 

@@ -19,7 +19,15 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ASSET_IN_URL = new RegExp(`/api/assets/(${UUID})/`, "i");
 const UUID_ANYWHERE = new RegExp(UUID, "gi");
 
-const DESCRIPTION_SELECTOR = '#detail-panel textarea[data-testid="autogrow-textarea"]';
+/**
+ * The info panel beside the photo. Immich 3.1 marked it with an id; 3.4 moved
+ * that to a test id on the very same element, which silently took every button
+ * this extension adds with it. Either is accepted, so an upgrade or a downgrade
+ * on the other side of this line does not do that again.
+ */
+const PANEL = ':is(#detail-panel, [data-testid="detail-panel"])';
+
+const DESCRIPTION_SELECTOR = `${PANEL} textarea[data-testid="autogrow-textarea"]`;
 /** Immich swaps the <img> from size=preview to size=fullsize the moment you
     zoom in, so the source is matched by asset rather than by which rendition. */
 const MEDIA_SELECTOR = '#immich-asset-viewer img[src*="/api/assets/"]';
@@ -303,7 +311,7 @@ function toggleTip() {
 }
 
 function tagButton() {
-  for (const button of document.querySelectorAll("#detail-panel button")) {
+  for (const button of document.querySelectorAll(`${PANEL} button`)) {
     const path = button.querySelector("svg path");
     if (path && path.getAttribute("d") === PLUS_PATH) return button;
   }
@@ -500,7 +508,7 @@ function finishBox(point) {
 function onQuickClick(event) {
   if (!quick.on || quick.pending) return;
   // Every Immich control keeps working while the mode is on.
-  if (event.target.closest("#detail-panel, button, a, input, textarea, [role='button']")) return;
+  if (event.target.closest(`${PANEL}, button, a, input, textarea, [role='button']`)) return;
   if (!previewImage()) return;
 
   const point = toImagePoint(event);
@@ -692,7 +700,7 @@ function tagConfirmButton() {
 /** The topmost row of the picker — the one the search has filtered to. */
 function firstPerson() {
   for (const button of document.querySelectorAll("button")) {
-    if (button.closest("#detail-panel")) continue;
+    if (button.closest(PANEL)) continue;
     if (!button.offsetParent) continue;
     if (button.querySelector('img[src*="/api/people/"]')) return button;
   }
@@ -707,7 +715,7 @@ function trashButton() {
   const viewer = document.getElementById("immich-asset-viewer");
   if (!viewer) return null;
   for (const button of viewer.querySelectorAll("button")) {
-    if (button.closest("#detail-panel")) continue;
+    if (button.closest(PANEL)) continue;
     const path = button.querySelector("svg path");
     if (path && path.getAttribute("d") === TRASH_PATH) return button;
   }
