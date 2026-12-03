@@ -7,9 +7,12 @@
 import fs from "node:fs";
 import vm from "node:vm";
 
-const frames = [];
+const frames = new Map();
+let frameId = 0;
+const timers = [];
 const clicked = [];
 const blurred = [];
+let mutationCallback = null;
 
 function el(props = {}) {
   const node = {
@@ -27,11 +30,22 @@ function el(props = {}) {
   return Object.assign(node, props);
 }
 
+// What the API says about each asset, by id.
+const PHOTO = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const VIDEO = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+const VIDEO_NO_SIZE = "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa";
+const assets = {
+  [PHOTO]: { type: "IMAGE", width: 4032, height: 3024 },
+  [VIDEO]: { type: "VIDEO", width: 1920, height: 1080 },
+  [VIDEO_NO_SIZE]: { type: "VIDEO", width: null, height: null },
+};
+let openAsset = PHOTO;
+
 // Photo 1920x1440 drawn at 480x360 from (100,50): a zoomed, panned frame.
 const image = el({
   naturalWidth: 1920, naturalHeight: 1440,
   getBoundingClientRect: () => ({ left: 100, top: 50, width: 480, height: 360 }),
-  getAttribute: (a) => (a === "src" ? "/api/assets/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/thumbnail?size=fullsize" : null),
+  getAttribute: (a) => (a === "src" ? `/api/assets/${openAsset}/thumbnail?size=fullsize` : null),
 });
 
 const plusPath = el({ getAttribute: (a) => (a === "d" ? "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z" : null) });
@@ -49,6 +63,7 @@ const fillBtn = el({ name: "fill" });
 const toastClose = el({ name: "toast-close" });
 const toastCard = el({ querySelector: () => toastClose });
 const toastStack = el({ children: [toastCard] });
+const person = () => el({ name: "person", querySelector: (s) => (s.includes("/api/people/") ? el() : null) });
 const state = { canvas: false, confirmBtn: null, personBtn: null, description: true, toasts: true };
 const documentElement = { dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false } };
 const docOn = {};
@@ -59,7 +74,11 @@ const document = {
   removeEventListener() {}, createElement: () => el(),
   getElementById: (id) =>
     id === "immich-asset-viewer"
-      ? el({ querySelector: () => null, querySelectorAll: () => [trashBtn] })
+      ? el({
+          querySelector: () => null,
+          // Immich's toolbar and, while it is open, the tag picker's rows.
+          querySelectorAll: () => [trashBtn, ...(state.personBtn ? [state.personBtn] : [])],
+        })
       : null,
   querySelector: (sel) => {
     if (sel.includes("canvas-container")) return state.canvas ? el() : null;
@@ -72,22 +91,26 @@ const document = {
   querySelectorAll: (sel) => {
     if (sel.includes("img[src*=")) return [image];
     if (sel.includes("detail-panel") && sel.endsWith(" button")) return [plusButton];
-    if (sel === "button") return state.personBtn ? [state.personBtn] : [];
     if (sel.includes("photo-names-quick-toggle")) return toggleButton ? [toggleButton] : [];
     return [];
   },
 };
 
 const sandbox = {
-  document, JSON, Math, console, RegExp, Object, Array, String, Number, Error,
+  document, JSON, Math, console, RegExp, Object, Array, String, Number, Error, Map, Promise,
   URL, URLSearchParams,
-  location: { origin: "http://x", search: "", pathname: "/photos/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
-  requestAnimationFrame: (cb) => { frames.push(cb); return frames.length; },
-  cancelAnimationFrame: () => {},
-  setTimeout: () => 0, clearTimeout: () => {},
-  MutationObserver: class { observe() {} },
-  browser: { storage: { local: { get: async () => ({}) } } },
-  fetch: async () => ({ ok: true, json: async () => ({}) }),
+  location: { origin: "http://x", search: "", pathname: `/photos/${PHOTO}` },
+  requestAnimationFrame: (cb) => { frames.set(++frameId, cb); return frameId; },
+  cancelAnimationFrame: (id) => { frames.delete(id); },
+  setTimeout: (cb, ms) => { timers.push(cb); return timers.length; },
+  clearTimeout: () => {},
+  MutationObserver: class { constructor(cb) { mutationCallback = cb; } observe() {} },
+  browser: { storage: { local: { get: async () => ({ immichUrl: "http://x" }) } } },
+  fetch: async (url) => {
+    const id = String(url).match(/\/api\/assets\/([0-9a-f-]{36})/)?.[1];
+    const asset = assets[id];
+    return { ok: !!asset, json: async () => ({ id, people: [], ...asset }) };
+  },
   Event: class {},
 };
 sandbox.window = sandbox;
@@ -96,21 +119,33 @@ sandbox.window.innerWidth = 1200;
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync("src/content.js", "utf8"), sandbox);
 
-const drain = (n = 1) => { for (let i = 0; i < n && frames.length; i++) frames.shift()(); };
+/** One animation frame: whatever was queued for it runs, what it queues waits for the next. */
+const drain = () => { for (const [id, cb] of [...frames]) { frames.delete(id); cb(); } };
+/** The page changed: what Immich re-rendering would make the observer see. */
+const mutate = () => { mutationCallback?.(); drain(); };
+/** Let the API reads that X and asset changes start come back. */
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+const runTimers = () => { while (timers.length) timers.shift()(); };
 const fire = (t, ev) => (docOn[t] || []).forEach((fn) => fn(ev));
 const mouse = (x, y, alt = false) => ({ clientX: x, clientY: y, altKey: alt, target: { closest: () => null }, preventDefault() {}, stopPropagation() {} });
 const kb = (k, extra = {}) => ({ key: k, preventDefault() {}, stopPropagation() {}, ...extra });
 const cx = (ix) => 100 + (ix / 1920) * 480;
 const cy = (iy) => 50 + (iy / 1440) * 360;
 const rect = () => (documentElement.dataset.photoNamesRect ? JSON.parse(documentElement.dataset.photoNamesRect) : null);
-const reset = () => { delete documentElement.dataset.photoNamesRect; clicked.length = 0; };
+const reset = () => { clicked.length = 0; };
+const noField = { target: { closest: () => null } };
+const isOn = () => toggleButton.dataset.active === "true";
+const pressX = async () => { fire("keydown", kb("x", noField)); await settle(); };
 
 let ok = true;
 const check = (cond, msg, got) => { console.log(`${cond ? "  ok  " : "  FAIL"}  ${msg}${cond ? "" : "  -> " + JSON.stringify(got)}`); if (!cond) ok = false; };
 
-drain(3);
+drain();
+await settle();
 check(!!toggleButton, "toggle button attached beside Immich's");
 toggleButton._on.click[0]({ preventDefault() {}, stopPropagation() {} });   // quick add ON
+await settle();
+check(isOn(), "the toggle turns quick add on for a photo", toggleButton.dataset.active);
 
 console.log("\n1. plain two-corner drag");
 reset();
@@ -154,11 +189,12 @@ const r4 = rect();
 check(r4 && r4.x >= 0 && r4.y >= 0 && r4.x + r4.width <= 1920 && r4.y + r4.height <= 1440, "stays on the photo", r4);
 
 console.log("\n5. Enter, gated on the tagging flow");
+fire("keydown", kb("Escape"));                         // drop the box section 4 left waiting
 reset();
 state.canvas = false;
-state.personBtn = el({ name: "person", querySelector: (s) => (s.includes("/api/people/") ? el() : null) });
+state.personBtn = person();
 fire("keydown", kb("Enter"));
-check(clicked.length === 0, "does nothing while tagging is closed", clicked);
+check(clicked.length === 0, "does nothing while tagging is closed, even with people on screen", clicked);
 
 state.canvas = true;
 fire("keydown", kb("Enter"));
@@ -177,27 +213,29 @@ check(clicked.length === 0, "Cmd+Enter is left alone", clicked);
 console.log("\n6. the X shortcut");
 reset();
 state.canvas = false; state.confirmBtn = null; state.personBtn = null;
-const isOn = () => toggleButton.dataset.active === "true";
-while (isOn()) fire("keydown", kb("x", { target: { closest: () => null } }));
+if (isOn()) await pressX();
 check(!isOn(), "starts off for this check", toggleButton.dataset.active);
-fire("keydown", kb("x", { target: { closest: () => null } }));
+await pressX();
 check(isOn(), "X turns it on", toggleButton.dataset.active);
-fire("keydown", kb("x", { target: { closest: () => null } }));
+await pressX();
 check(!isOn(), "X turns it off again", toggleButton.dataset.active);
 
 fire("keydown", kb("x", { target: { closest: () => ({ tagName: "INPUT" }) } }));
+await settle();
 check(!isOn(), "typing an x in a field does not toggle", toggleButton.dataset.active);
 
 fire("keydown", kb("x", { metaKey: true, target: { closest: () => null } }));
+await settle();
 check(!isOn(), "Cmd+X is left alone", toggleButton.dataset.active);
 
 // A is Immich's own "next photo" and must stay Immich's.
-fire("keydown", kb("a", { target: { closest: () => null } }));
+fire("keydown", kb("a", noField));
+await settle();
 check(!isOn(), "A is left to Immich", toggleButton.dataset.active);
 
-fire("keydown", kb("x", { target: { closest: () => null } }));
+await pressX();
 check(isOn(), "on again", toggleButton.dataset.active);
-fire("keydown", kb("Escape", { target: { closest: () => null } }));
+fire("keydown", kb("Escape", noField));
 check(!isOn(), "Escape still leaves the mode", toggleButton.dataset.active);
 
 console.log("\n7. Escape steps out of the description");
@@ -213,7 +251,6 @@ document.activeElement = null;
 console.log("\n8. C, V and R");
 reset();
 state.canvas = false; state.confirmBtn = null;
-const noField = { target: { closest: () => null } };
 
 descriptionFocused = false;
 fire("keydown", kb("c", noField));
@@ -249,8 +286,77 @@ check(!clicked.includes("trash"), "Escape drops it, and Enter afterwards does no
 
 reset();
 fire("keydown", kb("Backspace", { target: { closest: () => ({ tagName: "TEXTAREA" }) } }));
-fire("keydown", kb("Enter", { target: { closest: () => null } }));
+fire("keydown", kb("Enter", noField));
 check(!clicked.includes("trash"), "Backspace while typing never opens it", clicked);
+
+
+console.log("\n10. Videos: no drawing, a centred square");
+reset();
+state.canvas = false; state.confirmBtn = null; state.personBtn = null;
+if (!isOn()) await pressX();
+check(isOn(), "quick add is on while on a photo", toggleButton.dataset.active);
+
+openAsset = VIDEO;
+mutate();
+await settle();
+check(!isOn(), "stepping onto a video leaves quick add", toggleButton.dataset.active);
+check(toggleButton.dataset.tip === "Add a person to this video (X)", "the toggle says what X does here", toggleButton.dataset.tip);
+
+reset();
+await pressX();
+const v = rect();
+check(v && v.x === 780 && v.y === 360 && v.width === 360 && v.height === 360 && v.imageWidth === 1920 && v.imageHeight === 1080,
+  "X hands over a square a third of the short side, centred in the 1920x1080 frame", v);
+check(clicked.includes("immich-plus"), "and presses Immich's tag button at once", clicked);
+check(!isOn(), "without entering quick add", toggleButton.dataset.active);
+
+reset();
+await pressX();
+check(!clicked.includes("immich-plus"), "a second X while the picker is up does not stack another", clicked);
+
+console.log("\n11. The video picker, with or without Immich's canvas");
+state.canvas = false;
+state.personBtn = person();                            // the picker is up; no canvas on a video
+mutate();
+reset();
+fire("keydown", kb("Enter"));
+check(clicked.includes("person"), "Enter takes the top match even with no canvas", clicked);
+
+state.personBtn = null;                                // picker closed
+mutate();
+check(rect() === null, "once the picker closes the box is gone, not left for a later manual tag", rect());
+
+reset();
+await pressX();                                        // picker that never opens
+check(rect() !== null, "box handed over again", rect());
+runTimers();
+check(rect() === null, "dropped when no picker turned up for it", rect());
+
+reset();
+await pressX();
+state.personBtn = person(); mutate();
+fire("keydown", kb("Escape", noField));
+check(rect() === null, "Escape with the video picker open drops the box too", rect());
+state.personBtn = null; mutate();
+
+console.log("\n12. A video with no recorded size");
+openAsset = VIDEO_NO_SIZE;
+mutate();
+await settle();
+reset();
+await pressX();
+const u = rect();
+check(u && u.x === 334 && u.y === 334 && u.width === 333 && u.height === 333 && u.imageWidth === 1000 && u.imageHeight === 1000,
+  "falls back to a unit square, still centred", u);
+state.personBtn = person(); mutate(); state.personBtn = null; mutate();
+
+console.log("\n13. Back on a photo");
+openAsset = PHOTO;
+mutate();
+await settle();
+check(!isOn(), "quick add stays off until asked for", toggleButton.dataset.active);
+await pressX();
+check(isOn(), "and X on a photo turns it on, as before", toggleButton.dataset.active);
 
 console.log(ok ? "\nALL PASS" : "\nFAILURES");
 process.exit(ok ? 0 : 1);

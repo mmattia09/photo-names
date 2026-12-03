@@ -25,6 +25,10 @@ easy to spot. Typing that out by hand for every photo is what this replaces.
   With it on, two clicks mark the opposite corners of a face and Immich's picker
   opens on that box, so tagging a group photo is click, click, name — over and
   over, without dragging a rectangle each time.
+- **Videos skip the drawing** — where a person stands in a video does not
+  matter, only that they are in it. On a video **X** opens Immich's picker at
+  once, on a square in the middle of the frame. Stepping onto a video with quick
+  add on turns it off, so X there always means "one more person".
 - **Hold ⌥ to move the box** — when the size is right but it is sitting off the
   face, Option turns the second click into a move: same dimensions, new place.
   Let go and it resizes again.
@@ -51,7 +55,7 @@ easy to spot. Typing that out by hand for every photo is what this replaces.
 
 | Key | |
 |---|---|
-| **X** | Turn quick add on or off |
+| **X** | Turn quick add on or off — on a video, name one more person straight away |
 | **C** | Put the caret in the description |
 | **V** | Fill in the names, then put the caret at the end of them |
 | **R** | Dismiss Immich's notifications |
@@ -181,6 +185,20 @@ when a person is chosen the outgoing `POST /api/faces` has its `x`, `y`, `width`
 and `height` swapped for the drawn ones on the way out. Immich keeps its dialog
 and does its own saving; only the four numbers change.
 
+On a video there is nothing to draw, so the same hand-over happens with a box
+that is placed instead: a square a third of the frame's short side, centred.
+Immich reads a face box relative to the `imageWidth`/`imageHeight` sent with it,
+so the frame size comes from the asset's own `width`/`height`, else the
+player's, else a unit square — the square stays centred either way. Whether the
+asset is a video is read once from `GET /api/assets/{id}` (`type: "VIDEO"`), not
+guessed from the page: a live photo playing its motion has a `<video>` too.
+
+Enter is only claimed while Immich's tagging canvas is up — except right after
+X has opened the picker on a video, where the picker's own list of people is
+taken as the sign instead, in case Immich draws no canvas over a video. A box
+handed over for a picker that is then closed, or never opens, is dropped, so it
+can never land on a tag made later by hand.
+
 Immich's Delete has no confirmation and no preference to add one, so the
 Backspace question is a dialog of this extension's own, assembled from Immich's
 utility classes — the same card, borders and buttons — and it only ever calls
@@ -199,6 +217,17 @@ an Immich upgrade, that is the first place to look.
 
 Versions are tagged, and each tag carries a built `.xpi` on its
 [release](https://github.com/mmattia09/photo-names/releases).
+
+### 1.4.0
+
+- On a video, **X** opens Immich's person picker straight away, on a square in
+  the middle of the frame, instead of asking for two corners. Stepping onto a
+  video turns quick add off, and stepping back onto a photo leaves it off until
+  X is pressed again.
+- A box handed over for a picker that closes or never opens is dropped rather
+  than left waiting, where it could have replaced the box of a tag made later
+  by hand. That held for photos too.
+- Backspace asks about "this video" rather than "this photo" on a video.
 
 ### 1.3.2
 

@@ -13,6 +13,9 @@
  * 2. A quick add toggle beside Immich's own tag buttons. With it on, two clicks
  *    on the photo mark the opposite corners of a face, and Immich's person
  *    picker opens on the box just drawn. Escape backs out.
+ *
+ *    A video has no face worth boxing, only people to name, so there the same
+ *    key opens the picker straight away on a square in the middle of the frame.
  */
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -287,6 +290,7 @@ const quick = {
 
 const DRAW_HINT = "Click two opposite corners of a face · Enter names · X or Esc to leave";
 const SIZING_HINT = "Now the opposite corner · hold ⌥ to move the box · Esc to cancel";
+const VIDEO_HINT = "Pick who is in this video · Enter picks · Esc to cancel";
 
 /** Single-letter shortcuts have no business firing into a field. */
 function isTyping(node) {
@@ -304,7 +308,81 @@ function focusedDescription() {
     : null;
 }
 
+/* ----------------------------------------------------------------- assets -- */
+
+/** What each asset is and how big its frame is, asked of the API once per id. */
+const assetLoads = new Map();
+const assetInfos = new Map();
+
+function assetInfo(id) {
+  if (!assetLoads.has(id)) {
+    const load = loadAssetInfo(id).then((info) => {
+      if (info) assetInfos.set(id, info);
+      else assetLoads.delete(id); // a failed read may be retried
+      return info;
+    });
+    assetLoads.set(id, load);
+  }
+  return assetLoads.get(id);
+}
+
+async function loadAssetInfo(id) {
+  if (!apiBase) apiBase = await resolveApiBase();
+  if (!apiBase) return null;
+  try {
+    const response = await fetch(`${apiBase}/api/assets/${id}`, {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return null;
+    const asset = await response.json();
+    return { type: asset.type, width: asset.width, height: asset.height };
+  } catch {
+    return null;
+  }
+}
+
+/** Only what is already known: never waits on the network. */
+function currentInfo() {
+  const id = currentAssetId();
+  return (id && assetInfos.get(id)) || null;
+}
+
+function isVideo(info) {
+  return info?.type === "VIDEO";
+}
+
+/**
+ * Where a person goes in a video: nowhere in particular, so a square a third of
+ * the short side, dead centre. Immich reads the box relative to imageWidth and
+ * imageHeight — its own tags on photos are sent in preview pixels, not the
+ * original's — so the frame size is taken from wherever it is known: the API,
+ * else the player, else a unit square, which still centres it.
+ */
+function videoBox(info) {
+  const player = document.querySelector("#immich-asset-viewer video");
+  let width = 1000;
+  let height = 1000;
+  if (info?.width > 0 && info?.height > 0) {
+    ({ width, height } = info);
+  } else if (player?.videoWidth > 0 && player?.videoHeight > 0) {
+    width = player.videoWidth;
+    height = player.videoHeight;
+  }
+
+  const side = Math.round(Math.min(width, height) / 3);
+  return {
+    x: Math.round((width - side) / 2),
+    y: Math.round((height - side) / 2),
+    width: side,
+    height: side,
+    imageWidth: width,
+    imageHeight: height,
+  };
+}
+
 function toggleTip() {
+  if (isVideo(currentInfo())) return "Add a person to this video (X)";
   return quick.on
     ? "Quick add is on — X or Esc to leave"
     : "Quick add (X): click two corners to tag a face";
@@ -442,16 +520,32 @@ function clearDrawing() {
   document.documentElement.classList.remove("photo-names-tagging");
 }
 
+function refreshToggles() {
+  for (const button of document.querySelectorAll(`.${TOGGLE_CLASS}`)) {
+    button.dataset.active = String(quick.on);
+    button.dataset.tip = toggleTip();
+    button.setAttribute("aria-pressed", String(quick.on));
+  }
+}
+
 function setQuick(on) {
   quick.on = on;
   clearDrawing();
   document.documentElement.classList.toggle("photo-names-quick", on);
   setHint(on ? DRAW_HINT : null);
-  for (const button of document.querySelectorAll(`.${TOGGLE_CLASS}`)) {
-    button.dataset.active = String(on);
-    button.dataset.tip = toggleTip();
-    button.setAttribute("aria-pressed", String(on));
-  }
+  refreshToggles();
+}
+
+/**
+ * A box handed over for a picker that never opened must not wait around for
+ * the next tag made by hand: page.js would put that one here instead.
+ */
+function expectPicker(box) {
+  setTimeout(() => {
+    if (quick.pending !== box || quick.pickerSeen) return;
+    clearDrawing();
+    setHint(quick.on ? DRAW_HINT : null);
+  }, 4000);
 }
 
 function beginBox(point) {
@@ -502,7 +596,39 @@ function finishBox(point) {
   document.documentElement.classList.add("photo-names-tagging");
   setHint("Pick who this is · Esc to cancel");
   trackPending();
+  expectPicker(box);
   button.click();
+}
+
+/**
+ * The video counterpart of finishBox: same hand-over to page.js, same picker,
+ * only the box is placed rather than drawn.
+ */
+function addToVideo(info) {
+  if (quick.pending) return;
+  const button = tagButton();
+  if (!button) return;
+
+  const box = videoBox(info);
+  quick.pending = box;
+  quick.pickerSeen = false;
+  document.documentElement.dataset.photoNamesRect = JSON.stringify(box);
+  document.documentElement.classList.add("photo-names-tagging");
+  setHint(VIDEO_HINT);
+  expectPicker(box);
+  button.click();
+}
+
+/** X, or the toggle: a mode on a photo, one more person on a video. */
+async function pressX() {
+  const id = currentAssetId();
+  const info = id ? await assetInfo(id) : null;
+  if (isVideo(info)) {
+    if (quick.on) setQuick(false);
+    addToVideo(info);
+    return;
+  }
+  setQuick(!quick.on);
 }
 
 function onQuickClick(event) {
@@ -680,10 +806,13 @@ function openConfirm({ title, message, confirmLabel, cancelLabel, onConfirm }) {
  *
  * Everything here is gated on Immich's tagging canvas being mounted — it stays
  * up for the whole flow, dialog included — so Enter is never taken from any
- * other confirm in the app.
+ * other confirm in the app. The one exception is a picker this extension has
+ * just opened itself, where its list of people is taken as proof enough: on a
+ * video Immich need not mount the canvas at all.
  */
 function taggingOpen() {
-  return !!document.querySelector(".canvas-container");
+  if (document.querySelector(".canvas-container")) return true;
+  return !!quick.pending && !!firstPerson();
 }
 
 /** bg-danger marks the button that goes through with it; bg-dark cancels. */
@@ -699,7 +828,9 @@ function tagConfirmButton() {
 
 /** The topmost row of the picker — the one the search has filtered to. */
 function firstPerson() {
-  for (const button of document.querySelectorAll("button")) {
+  const viewer = document.getElementById("immich-asset-viewer");
+  if (!viewer) return null;
+  for (const button of viewer.querySelectorAll("button")) {
     if (button.closest(PANEL)) continue;
     if (!button.offsetParent) continue;
     if (button.querySelector('img[src*="/api/people/"]')) return button;
@@ -783,14 +914,14 @@ function onKey(event) {
       return;
     }
 
-    if (!quick.on) return;
-
     if (quick.pending) {
       // Let Immich see it too, so its picker closes with our box.
       clearDrawing();
-      setHint(DRAW_HINT);
+      setHint(quick.on ? DRAW_HINT : null);
       return;
     }
+
+    if (!quick.on) return;
 
     stop(event);
     if (quick.first) {
@@ -812,7 +943,7 @@ function onKey(event) {
       // open, which is also where the toggle it mirrors lives.
       if (!tagButton()) return;
       stop(event);
-      setQuick(!quick.on);
+      pressX();
       return;
 
     case "c":
@@ -845,7 +976,7 @@ function onKey(event) {
       stop(event);
       openConfirm({
         title: "Confirm",
-        message: "Move this photo to the trash?",
+        message: `Move this ${isVideo(currentInfo()) ? "video" : "photo"} to the trash?`,
         confirmLabel: "Confirm",
         cancelLabel: "Cancel",
         onConfirm: () => trash.click(),
@@ -861,13 +992,40 @@ function onKey(event) {
 /** Immich's tagging canvas going away means the picker closed, either way. */
 function watchPicker() {
   if (!quick.pending) return;
-  const open = !!document.querySelector(".canvas-container");
-  if (open) {
+  if (taggingOpen()) {
     quick.pickerSeen = true;
   } else if (quick.pickerSeen) {
     clearDrawing();
-    setHint(DRAW_HINT);
+    setHint(quick.on ? DRAW_HINT : null);
   }
+}
+
+let lastAssetId = null;
+
+/**
+ * Stepping to another asset drops whatever was half done on the last one, and
+ * stepping onto a video leaves quick add: there is nothing to draw on a video,
+ * and X there adds a person straight away.
+ */
+function watchAsset() {
+  if (!document.getElementById("immich-asset-viewer")) {
+    lastAssetId = null;
+    return;
+  }
+  const id = currentAssetId();
+  if (!id || id === lastAssetId) return;
+  lastAssetId = id;
+
+  if (quick.first || quick.pending) {
+    clearDrawing();
+    setHint(quick.on ? DRAW_HINT : null);
+  }
+
+  assetInfo(id).then((info) => {
+    if (currentAssetId() !== id) return;
+    if (isVideo(info) && quick.on) setQuick(false);
+    else refreshToggles();
+  });
 }
 
 function createToggle(sibling) {
@@ -886,7 +1044,7 @@ function createToggle(sibling) {
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    setQuick(!quick.on);
+    pressX();
   });
   attachTooltip(button);
   return button;
@@ -911,6 +1069,7 @@ function ensureQuickToggle() {
 function ensureAll() {
   ensureFillButton();
   ensureQuickToggle();
+  watchAsset();
   watchPicker();
 }
 
